@@ -30,20 +30,6 @@ def verify_password(plain_password: str, hashed_password: str):
 def hash_password(password: str):
     return password_hash.hash(password)
 
-async def authenticate_user(email: str, password: str, session: AsyncSession):
-    result = await session.execute(
-        select(UserModel).where(
-            (UserModel.email == email) | (UserModel.name == email)
-        )
-    )
-    user = result.scalar_one_or_none()
-
-    if not user:
-        verify_password(password, dummy_hash)
-        return False
-    if not verify_password(password, user.password_hash):
-        return False
-    return user
 
 def create_access_token(data: dict, expires_delta: timedelta | None = None):
     to_encode = data.copy()

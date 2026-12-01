@@ -42,7 +42,7 @@ DEFAULT_AVATAR_URL = "/media/default-avatar.jpg"
 
 router = APIRouter(tags=["Auth"])
 
-
+# убрать
 def check_is_production(request: Request) -> bool:
     base_url = str(request.base_url)
     return "localhost" not in base_url and "127.0.0.1" not in base_url
