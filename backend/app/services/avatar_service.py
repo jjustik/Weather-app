@@ -1,8 +1,12 @@
 from urllib.parse import urlparse
 from uuid import uuid4
 
+from app.db import get_async_session
+from fastapi import Depends
+from sqlalchemy.ext.asyncio import AsyncSession
+from typing import Annotated
 from app.models.user import User
-from app.services.user_service import UserService
+from app.services.user_service import UserService, get_user_service
 from app.exceptions import (
     AvatarUploadFailedException,
     ImageTooLargeException,
