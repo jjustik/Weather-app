@@ -64,7 +64,7 @@ class UserService:
         name: str,
         exclude_user_id: UUID | None = None,
     ) -> bool:
-        query = select(User).where(User.name == name)
+        query = select(User).where(User.name == name).limit(1)
 
         if exclude_user_id is not None:
             query = query.where(User.id != exclude_user_id)

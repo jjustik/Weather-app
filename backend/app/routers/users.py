@@ -2,29 +2,15 @@ import aiohttp
 
 from fastapi import APIRouter, Depends, UploadFile, File
 from loguru import logger
-from pathlib import Path
 from pydantic import EmailStr
-from uuid import uuid4
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import update, select
 from typing import Annotated, Optional
-from urllib.parse import urlparse
 
+from app.services.avatar_service import AvatarService, get_avatar_service
+from app.services.user_service import UserService, get_user_service
 from app.config import settings
-from app.db import get_async_session
-from app.exceptions import(
-    ImageTooLargeException, 
-    InvalidImageExtensionException, 
-    UserAlreadyExistsException,
-    AvatarUploadFailedException
-    )
 from app.utils.auth import get_current_user
 from app.models.user import User as UserModel
 from app.schemas.city import CityUpdate
-from app.utils.avatars import upload_file_to_r2, delete_file_from_r2
-
-MEDIA_DIR = Path("")
-AVATARS_DIR = Path(__file__).resolve().parent.parent.parent.parent / "frontend" / "avatars" / "users"
 
 router = APIRouter(prefix="/users", tags=["Users"])
 
@@ -45,121 +31,58 @@ async def read_me(current_user: Annotated[UserModel, Depends(get_current_user)])
 async def upload_avatar(
     avatar: Annotated[UploadFile, File()],
     current_user: Annotated[UserModel, Depends(get_current_user)],
-    session: Annotated[AsyncSession, Depends(get_async_session)]
+    avatar_service: Annotated[AvatarService, Depends(get_avatar_service)]
 ):
-    allowed_types = {
-        "image/jpeg": ".jpg",
-        "image/png": ".png",
-        "image/webp": ".webp",
-    }
-
-    extension = allowed_types.get(avatar.content_type)
-
-    if extension is None:
-        logger.warning(f"User {current_user.id} tried to upload an invalid avatar type: {avatar.content_type}")
-        raise InvalidImageExtensionException()
-
+    
     contents = await avatar.read()
-    max_size = 10 * 1024 * 1024
 
-    if len(contents) > max_size:
-        logger.warning(f"User {current_user.id} tried to upload an avatar that is too large: {len(contents)} bytes")
-        raise ImageTooLargeException()
+    avatar_url = await avatar_service.upload_avatar(current_user, contents, avatar.content_type)
 
-    filename = f"avatars/{current_user.id}_{uuid4().hex}{extension}"
-    avatar_url = await upload_file_to_r2(
-        file_bytes=contents,
-        filename=filename,
-        content_type=avatar.content_type
-    )
-
-    current_user.avatar_url = avatar_url
-
-    await session.commit()
-    await session.refresh(current_user)
-
-    return {
-        "avatar_url": current_user.avatar_url,
-    }
+    return {"avatar_url": avatar_url}
 
 
 @router.post("/me/city")
 async def update_city(
     data: CityUpdate,
     current_user: Annotated[UserModel, Depends(get_current_user)],
-    session: Annotated[AsyncSession, Depends(get_async_session)]
+    user_service: Annotated[UserService, Depends(get_user_service)]
 ):
-    await session.execute(
-        update(UserModel)
-        .where(UserModel.id == current_user.id)
-        .values(cities=data.cities)
-    )
-    await session.commit()
+    cities = await user_service.update_cities(current_user, data.cities)
 
     return {
-        "cities": data.cities
+        "cities": cities
     }
 
 
 @router.put("/me/add_button")
 async def update_add_button(
     current_user: Annotated[UserModel, Depends(get_current_user)],
-    session: Annotated[AsyncSession, Depends(get_async_session)]
+    user_service: Annotated[UserService, Depends(get_user_service)]
 ):
-    current_user.add_button = not current_user.add_button
-    
-    await session.commit()
-    await session.refresh(current_user)
+    value = await user_service.toggle_add_button(current_user)
 
-    return {"add_button": current_user.add_button}
+    return {"add_button": value}
 
 
 @router.put("/me/name")
 async def update_user_name(
     current_user: Annotated[UserModel, Depends(get_current_user)],
-    session: Annotated[AsyncSession, Depends(get_async_session)],
+    user_service: Annotated[UserService, Depends(get_user_service)],
     name: Optional[str] = None
 ):
+    user = await user_service.update_name(current_user, name)
 
-    result = await session.execute(select(UserModel).where(UserModel.name == name))
-    user = result.scalar_one_or_none()
-
-    if user:
-        logger.warning(f"User {current_user.id} tried to update their name to an already existing name: {name}")
-        raise UserAlreadyExistsException(name)
-
-    current_user.name = name
-
-    await session.commit()
-    await session.refresh(current_user)
-
-    return {"name": current_user.name}
+    return {"name": user.name}
 
 
 @router.delete("/me/avatar")
 async def delete_avatar(
     current_user: Annotated[UserModel, Depends(get_current_user)],
-    session: Annotated[AsyncSession, Depends(get_async_session)]
+    avatar_service: Annotated[AvatarService, Depends(get_avatar_service)]
 ):
+    await avatar_service.delete_avatar(current_user)
 
-    if current_user.avatar_url:
-        parsed_url = urlparse(current_user.avatar_url)
-        object_key = parsed_url.path.lstrip("/")
-
-        try:
-            await delete_file_from_r2(object_key)
-        except Exception as e:
-            logger.error(f"Failed to delete avatar from R2 for user {current_user.id}: {e}")
-            raise AvatarUploadFailedException(reason=str(e))
-
-    current_user.avatar_url = None
-
-    await session.commit()
-    await session.refresh(current_user)
-
-    return {
-        "avatar_url": current_user.avatar_url
-    }
+    return {"avatar_url": current_user.avatar_url}
 
 
 @router.get("/validate-real-email")
@@ -169,15 +92,14 @@ async def validate_real_email(email: EmailStr) -> dict:
         "api_key": settings.validation_api_key,
         "email": email
     }
-    
-    print(f"\n[DEBUG] KEY IN USE: '{settings.validation_api_key}'\n")
+
     timeout = aiohttp.ClientTimeout(total=3.0)
 
     try:
         async with aiohttp.ClientSession(timeout=timeout) as session:
             async with session.get(url, params=params) as response:
                 if response.status != 200:
-                    logger.error(f"Abstract API returned status {response.status} for email '{email}'")
+                    logger.error(f"Abstract API returned status {response.status}")
                     return {"email": email, "is_exist": None, "reason": "API error or limit reached"}
                 
                 data = await response.json()
@@ -193,33 +115,25 @@ async def validate_real_email(email: EmailStr) -> dict:
 
                 return {"email": email, "is_exist": is_exist}
     except aiohttp.ClientError as e:
-        logger.error(f"Error occurred while validating email '{email}': {str(e)}")
+        logger.error(
+            f"Email validation service request failed: {type(e).__name__}"
+        )
         return {"email": email, "is_exist": None, "reason": "Service unavailable"}
 
 
 @router.get("/email-exists")
 async def check_user_exists(
     email: EmailStr, 
-    session: Annotated[AsyncSession, Depends(get_async_session)]
+    user_service: Annotated[UserService, Depends(get_user_service)]
 ) -> dict:
-    result = await session.execute(select(UserModel).where(UserModel.email == email))
-    user = result.scalar_one_or_none()
-
-    if user:
-        return {"exists": True}
-    else:
-        return {"exists": False}
+    email_exists = await user_service.email_exists(str(email))
+    return {"exists": email_exists}
 
 
 @router.get("/username-exists")
 async def check_username_exists(
     name: str,
-    session: Annotated[AsyncSession, Depends(get_async_session)]
+    user_service: Annotated[UserService, Depends(get_user_service)]
 ) -> dict:
-    result = await session.execute(select(UserModel).where(UserModel.name == name))
-    user = result.scalar_one_or_none()
-
-    if user:
-        return {"exists": True}
-    else:
-        return {"exists": False}
+    name_exists = await user_service.name_exists(name)
+    return {"exists": name_exists}

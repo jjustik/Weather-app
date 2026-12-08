@@ -1,9 +1,7 @@
 from urllib.parse import urlparse
 from uuid import uuid4
 
-from app.db import get_async_session
 from fastapi import Depends
-from sqlalchemy.ext.asyncio import AsyncSession
 from typing import Annotated
 from app.models.user import User
 from app.services.user_service import UserService, get_user_service
@@ -68,3 +66,9 @@ class AvatarService:
                 raise AvatarUploadFailedException(reason=str(error)) from error
 
         await self.user_service.remove_avatar(user)
+
+
+def get_avatar_service(
+    user_service: Annotated[UserService, Depends(get_user_service)],
+) -> AvatarService:
+    return AvatarService(user_service)
