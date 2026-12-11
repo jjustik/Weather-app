@@ -1,7 +1,7 @@
 from pydantic import BaseModel, EmailStr, Field
 
 class User(BaseModel):
-    user_email: EmailStr
+    email: EmailStr
 
 class UserCreate(User):
     password: str
